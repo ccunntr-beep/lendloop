@@ -1,0 +1,55 @@
+{
+  "name": "LendLoop — 03 Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const err = $input.first().json;\nreturn [{\n  json: {\n    severity: 'error',\n    service: 'lendloop-n8n',\n    workflowName: err.workflow?.name || 'unknown',\n    executionId: err.execution?.id || 'unknown',\n    failedNode: err.execution?.lastNodeExecuted || 'unknown',\n    message: String(err.execution?.error?.message || 'Unhandled workflow failure').slice(0, 300),\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "sanitize-error",
+      "name": "Sanitize Error Alert (No Secrets/PII)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ERROR_ALERT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "send-error-alert",
+      "name": "Dispatch Failure Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [[{ "node": "Sanitize Error Alert (No Secrets/PII)", "type": "main", "index": 0 }]]
+    },
+    "Sanitize Error Alert (No Secrets/PII)": {
+      "main": [[{ "node": "Dispatch Failure Alert", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

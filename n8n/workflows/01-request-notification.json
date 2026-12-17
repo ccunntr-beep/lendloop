@@ -1,0 +1,117 @@
+{
+  "name": "LendLoop — 01 Request & Status Notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "webhook-trigger",
+      "name": "Loan Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET is not configured');\n}\n\nconst headers = $input.first().json.headers || {};\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'];\nconst rawBody = typeof $input.first().json.rawBody === 'string'\n  ? $input.first().json.rawBody\n  : JSON.stringify($input.first().json.body || {});\n\nif (!timestamp || !signature) {\n  return [{ json: { authorized: false, reason: 'Missing HMAC headers' } }];\n}\n\nconst nowSec = Math.floor(Date.now() / 1000);\nif (Math.abs(nowSec - Number(timestamp)) > 300) {\n  return [{ json: { authorized: false, reason: 'Timestamp outside 5m replay window' } }];\n}\n\nconst expected = 'sha256=' + crypto\n  .createHmac('sha256', secret)\n  .update(`${timestamp}.${rawBody}`)\n  .digest('hex');\n\nconst expectedBuf = Buffer.from(expected);\nconst providedBuf = Buffer.from(String(signature));\nconst valid = expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);\n\nif (!valid) {\n  return [{ json: { authorized: false, reason: 'Invalid HMAC signature' } }];\n}\n\nconst body = JSON.parse(rawBody);\nconst templates = {\n  request_created: `Hi ${body.recipient.firstName}, you have a new borrow request for \"${body.toolName}\" (${body.startDate} to ${body.endDate}).`,\n  request_approved: `Hi ${body.recipient.firstName}, your borrow request for \"${body.toolName}\" (${body.startDate} to ${body.endDate}) was approved.`,\n  request_declined: `Hi ${body.recipient.firstName}, your borrow request for \"${body.toolName}\" was declined.`,\n  loan_returned: `Hi ${body.recipient.firstName}, \"${body.toolName}\" has been marked as returned.`\n};\n\nreturn [{\n  json: {\n    authorized: true,\n    idempotencyKey: body.idempotencyKey,\n    eventType: body.eventType,\n    loanId: body.loanId,\n    recipientEmail: body.recipient.email,\n    message: templates[body.eventType] || `Loan update for ${body.toolName}: ${body.status}`\n  }\n}];"
+      },
+      "id": "verify-hmac",
+      "name": "Verify HMAC-SHA256 & Build Minimal Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.authorized }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-authorized",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NOTIFICATION_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ idempotencyKey: $json.idempotencyKey, eventType: $json.eventType, to: $json.recipientEmail, text: $json.message }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "send-notification",
+      "name": "Send Notification (Retry Enabled)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 220],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, idempotencyKey: $('Verify HMAC-SHA256 & Build Minimal Message').item.json.idempotencyKey }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-ok",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1220, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Unauthorized', reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "respond-401",
+      "name": "Respond 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 420]
+    }
+  ],
+  "connections": {
+    "Loan Event Webhook": {
+      "main": [[{ "node": "Verify HMAC-SHA256 & Build Minimal Message", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC-SHA256 & Build Minimal Message": {
+      "main": [[{ "node": "Signature Valid?", "type": "main", "index": 0 }]]
+    },
+    "Signature Valid?": {
+      "main": [
+        [{ "node": "Send Notification (Retry Enabled)", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401 Unauthorized", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Notification (Retry Enabled)": {
+      "main": [[{ "node": "Respond 200 OK", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop — 03 Error Handler"
+  },
+  "active": false
+}
